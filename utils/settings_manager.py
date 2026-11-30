@@ -83,7 +83,20 @@ class SettingsManager:
                       taunt_interval_max_ms: int = DEFAULT_TAUNT_INTERVAL_MS[1],
                       taunt_hold_min_ms: int = DEFAULT_TAUNT_HOLD_MS[0],
                       taunt_hold_max_ms: int = DEFAULT_TAUNT_HOLD_MS[1],
-                      taunt_verification_enabled: bool = False):
+                      taunt_verification_enabled: bool = False,
+                      super_prayer_genesis_key: str = "",
+                      super_prayer_skill_key: str = "",
+                      super_prayer_cherry_pie_key: str = "",
+                      super_prayer_smart_walk_enabled: bool = False,
+                      super_prayer_smart_walk_anchor_pos: Optional[Tuple[int, int]] = None,
+                      super_prayer_smart_walk_minimap_region: Optional[Tuple[int, int, int, int]] = None,
+                      super_prayer_smart_walk_boundary_tolerance: float = 6.0,
+                      super_prayer_smart_walk_min_minutes: int = 15,
+                      super_prayer_smart_walk_max_minutes: int = 30,
+                      super_prayer_smart_walk_jump_key: str = "Alt",
+                      super_prayer_verification_enabled: bool = False,
+                      bark_server_url: str = "",
+                      bark_device_key: str = ""):
         """
         保存设置到 INI 文件
         
@@ -148,6 +161,44 @@ class SettingsManager:
             "taunt_hold_min_ms": str(taunt_hold_min_ms),
             "taunt_hold_max_ms": str(taunt_hold_max_ms),
             "taunt_verification_enabled": str(bool(taunt_verification_enabled)),
+            "super_prayer_genesis_key": str(super_prayer_genesis_key or "").strip(),
+            "super_prayer_skill_key": str(super_prayer_skill_key or "").strip(),
+            "super_prayer_cherry_pie_key": str(super_prayer_cherry_pie_key or "").strip(),
+            "super_prayer_smart_walk_enabled": str(bool(super_prayer_smart_walk_enabled)),
+            "super_prayer_smart_walk_anchor_x": (
+                "" if super_prayer_smart_walk_anchor_pos is None else str(super_prayer_smart_walk_anchor_pos[0])
+            ),
+            "super_prayer_smart_walk_anchor_y": (
+                "" if super_prayer_smart_walk_anchor_pos is None else str(super_prayer_smart_walk_anchor_pos[1])
+            ),
+            "super_prayer_smart_walk_minimap_x": (
+                "" if super_prayer_smart_walk_minimap_region is None else str(super_prayer_smart_walk_minimap_region[0])
+            ),
+            "super_prayer_smart_walk_minimap_y": (
+                "" if super_prayer_smart_walk_minimap_region is None else str(super_prayer_smart_walk_minimap_region[1])
+            ),
+            "super_prayer_smart_walk_minimap_width": (
+                "" if super_prayer_smart_walk_minimap_region is None else str(super_prayer_smart_walk_minimap_region[2])
+            ),
+            "super_prayer_smart_walk_minimap_height": (
+                "" if super_prayer_smart_walk_minimap_region is None else str(super_prayer_smart_walk_minimap_region[3])
+            ),
+            "super_prayer_smart_walk_boundary_tolerance": str(
+                max(1.0, min(50.0, float(super_prayer_smart_walk_boundary_tolerance)))
+            ),
+            "super_prayer_smart_walk_min_minutes": str(
+                max(1, min(1440, int(super_prayer_smart_walk_min_minutes)))
+            ),
+            "super_prayer_smart_walk_max_minutes": str(
+                max(
+                    max(1, min(1440, int(super_prayer_smart_walk_min_minutes))),
+                    min(1440, int(super_prayer_smart_walk_max_minutes)),
+                )
+            ),
+            "super_prayer_smart_walk_jump_key": str(super_prayer_smart_walk_jump_key or "Alt").strip() or "Alt",
+            "super_prayer_verification_enabled": str(bool(super_prayer_verification_enabled)),
+            "bark_server_url": str(bark_server_url or "").strip(),
+            "bark_device_key": str(bark_device_key or "").strip(),
             "heal_skill_key": heal_skill_key,
             "teleport_skill_key": teleport_skill_key,
             "follow_heal_anchor_x": anchor_x,
@@ -246,7 +297,7 @@ class SettingsManager:
                 "mode",
                 fallback=("dead" if return_to_market else "live"),
             )
-            if mode not in {"dead", "live", "follow_heal", "monitor", "temple", "taunt"}:
+            if mode not in {"dead", "live", "follow_heal", "monitor", "temple", "taunt", "super_prayer"}:
                 mode = "dead" if return_to_market else "live"
             settings = {
                 "mode": mode,
@@ -259,6 +310,43 @@ class SettingsManager:
                 "taunt_verification_enabled": self.config.getboolean(
                     "General", "taunt_verification_enabled", fallback=False),
                 "heal_skill_key": self.config.get("General", "heal_skill_key", fallback=""),
+                "super_prayer_genesis_key": self.config.get("General", "super_prayer_genesis_key", fallback=""),
+                "super_prayer_skill_key": self.config.get("General", "super_prayer_skill_key", fallback=""),
+                "super_prayer_cherry_pie_key": self.config.get("General", "super_prayer_cherry_pie_key", fallback=""),
+                "super_prayer_smart_walk_enabled": self.config.getboolean(
+                    "General", "super_prayer_smart_walk_enabled", fallback=False
+                ),
+                "super_prayer_smart_walk_anchor_pos": self._load_optional_pair(
+                    "super_prayer_smart_walk_anchor_x",
+                    "super_prayer_smart_walk_anchor_y",
+                ),
+                "super_prayer_smart_walk_minimap_region": self._load_optional_rect(
+                    "super_prayer_smart_walk_minimap_x",
+                    "super_prayer_smart_walk_minimap_y",
+                    "super_prayer_smart_walk_minimap_width",
+                    "super_prayer_smart_walk_minimap_height",
+                ),
+                "super_prayer_smart_walk_boundary_tolerance": self._load_clamped_float(
+                    "super_prayer_smart_walk_boundary_tolerance", 6.0, 1.0, 50.0
+                ),
+                "super_prayer_smart_walk_min_minutes": self._load_clamped_int(
+                    "super_prayer_smart_walk_min_minutes", 15, 1, 1440
+                ),
+                "super_prayer_smart_walk_max_minutes": self._load_clamped_int(
+                    "super_prayer_smart_walk_max_minutes", 30, 1, 1440
+                ),
+                "super_prayer_smart_walk_jump_key": self.config.get(
+                    "General", "super_prayer_smart_walk_jump_key", fallback="Alt"
+                ),
+                "super_prayer_verification_enabled": self.config.getboolean(
+                    "General", "super_prayer_verification_enabled", fallback=False
+                ),
+                "bark_server_url": self.config.get(
+                    "General", "bark_server_url", fallback=""
+                ),
+                "bark_device_key": self.config.get(
+                    "General", "bark_device_key", fallback=""
+                ),
                 "teleport_skill_key": self.config.get("General", "teleport_skill_key", fallback=""),
                 "follow_heal_anchor_pos": self._load_optional_pair(
                     "follow_heal_anchor_x",
@@ -342,7 +430,7 @@ class SettingsManager:
                 enabled = self.config.getboolean(section, "enabled", fallback=False)
                 key = self.config.get(section, "key", fallback="").strip()
                 duration = self.config.getfloat(section, "duration", fallback=0)
-                if number <= DEFAULT_BUFF_SLOT_COUNT or enabled or key or duration > 0:
+                if number <= DEFAULT_BUFF_SLOT_COUNT or enabled:
                     slot_count = max(slot_count, number)
 
             for i in range(slot_count):

@@ -76,7 +76,7 @@ class TauntPanel(QWidget):
             "一旦疑似就停止挑衅并松键，不会自动恢复；确认后按回车 → 随机 1–9 → 回车喊话两次，"
             "每条独立随机，两次间随机短暂停顿；同一提示不再重复喊话。"
             "确认需要喊话时立即激活游戏窗口，再发送；发送途中失焦会松键并重新激活，续发剩余步骤。"
-            "未取得游戏焦点时不输入，保留通知重试；不发送其他通知。"
+            "未取得游戏焦点时不输入，保留通知重试；确认后同时向监控服务器推送 Bark 通知。"
             "低配电脑可保持关闭，不进行额外截图和识别。")
         self.verification_checkbox.toggled.connect(lambda _: self.changed.emit())
         layout.addWidget(self.verification_checkbox)

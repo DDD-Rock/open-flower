@@ -15,6 +15,7 @@ from workers.taunt_verification_watch import TauntVerificationWatch
 class TauntVerificationWorker(QThread):
     log_update = pyqtSignal(str)
     suspected = pyqtSignal(str)
+    confirmed = pyqtSignal(str)
     cleared = pyqtSignal()
     POLL_INTERVAL = 0.03
     FOCUS_RETRY_INTERVAL = 1.0
@@ -181,6 +182,7 @@ class TauntVerificationWorker(QThread):
                     with self._lock:
                         self._pending.append((state.episode, state.kind, keys))
                     self._last_queued_episode = state.episode
+                    self.confirmed.emit(state.kind or "验证提示")
                 with self._lock:
                     pending = self._pending[0] if self._pending else None
                 if pending is not None and self._stop_taunt():

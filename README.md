@@ -196,7 +196,7 @@ pyinstaller build.spec
 输出目录：
 
 ```text
-dist/YzY-Auto-Buff_v2.3.4/
+dist/YzY-Auto-Buff_v2.3.6/
 ```
 
 ## 注意事项

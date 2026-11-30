@@ -7,7 +7,7 @@ import time
 import webbrowser
 from typing import List, Optional
 
-from PyQt6.QtCore import QEvent, QSize, Qt, QTimer
+from PyQt6.QtCore import QEvent, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QIntValidator, QPainter
 from PyQt6.QtWidgets import (
     QApplication,
@@ -50,14 +50,18 @@ from ui.monitor_panel import MonitorPanel
 from ui.emulator_panel import EmulatorPanel
 from ui.emulator_stream_dialog import EmulatorStreamDialog
 from ui.taunt_panel import TauntPanel
+from ui.super_prayer_panel import SuperPrayerPanel
+from ui.app_settings_panel import AppSettingsPanel
 from ui.main_window import MainWindow as LegacyMainWindow
 from ui.virtual_keyboard import VirtualKeyboardDialog
+from utils.bark_notifier import build_verification_bark_body, send_bark_push_async
 from utils.screen_utils import get_screen_resolution
 from workers.monitor_worker import MonitorWorker
 from workers.mumu_monitor_worker import MumuMonitorWorker
 from workers.rope_party_worker import RopePartyWorker
 from workers.lounge_worker import LoungeWorker
 from workers.taunt_worker import TauntWorker
+from workers.super_prayer_worker import SuperPrayerWorker
 from utils.account_manager import AccountError
 from utils.rope_party import rebuild_phase
 from utils.mumu_settings import MumuSettingsStore
@@ -77,6 +81,7 @@ class MainWindow(LegacyMainWindow):
     """Modern compact shell while retaining the proven Windows workflows."""
 
     DEFAULT_AUTHORIZED_MODES = ("dead", "live", "temple")
+    _bark_push_result = pyqtSignal(bool, str)
 
     def __init__(
         self,
@@ -106,11 +111,14 @@ class MainWindow(LegacyMainWindow):
         self.monitor_safe_zone = None
         self.monitor_zone_stabilizer = SafeZoneStabilizer()
         self._monitor_verification_present = False
+        self._taunt_remote_verification_sent = False
+        self._taunt_remote_rune_sent = False
         self._taunt_verification_worker = None
         self._taunt_verification_timer = None
         self._taunt_verification_next_lookup = 0.0
         self._closing = False
         super().__init__()
+        self._bark_push_result.connect(self._on_bark_push_result)
         self._emulator_ui_timer = QTimer(self)
         self._emulator_ui_timer.setInterval(40)
         self._emulator_ui_timer.timeout.connect(self._poll_emulator_latest)
@@ -180,13 +188,12 @@ class MainWindow(LegacyMainWindow):
 
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(150)
+        sidebar.setFixedWidth(152)
         sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(14, 18, 14, 14)
-        sidebar_layout.setSpacing(9)
+        sidebar_layout.setContentsMargins(10, 14, 10, 12)
+        sidebar_layout.setSpacing(6)
         self._create_sidebar_brand(sidebar_layout)
         self._create_mode_tabs(sidebar_layout)
-        sidebar_layout.addStretch(1)
         self._create_status_bar(sidebar_layout)
         root.addWidget(sidebar)
 
@@ -249,6 +256,19 @@ class MainWindow(LegacyMainWindow):
         emulator_page_layout.addWidget(self.emulator_panel, 1)
         self.content_stack.addWidget(emulator_page)
 
+        settings_page = QWidget()
+        settings_page_layout = QVBoxLayout(settings_page)
+        settings_page_layout.setContentsMargins(22, 18, 22, 18)
+        settings_page_layout.setSpacing(12)
+        self.app_settings_panel = AppSettingsPanel()
+        self.app_settings_panel.changed.connect(self._schedule_save)
+        self.app_settings_panel.simulate_bark_requested.connect(
+            self._simulate_bark_alert
+        )
+        settings_page_layout.addWidget(self.app_settings_panel)
+        settings_page_layout.addStretch(1)
+        self.content_stack.addWidget(settings_page)
+
         content_layout.addWidget(self.content_stack, 1)
         self.create_control_section(content_layout)
         root.addWidget(content, 1)
@@ -268,17 +288,18 @@ class MainWindow(LegacyMainWindow):
 
     def _create_sidebar_brand(self, parent_layout):
         brand = QHBoxLayout()
-        brand.setSpacing(10)
+        brand.setContentsMargins(4, 0, 4, 0)
+        brand.setSpacing(8)
         icon = QLabel()
-        icon.setFixedSize(40, 40)
+        icon.setFixedSize(32, 32)
         icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         app_icon = QIcon(resource_path(os.path.join("resources", "app_icon.ico")))
-        icon.setPixmap(app_icon.pixmap(40, 40))
+        icon.setPixmap(app_icon.pixmap(32, 32))
         brand.addWidget(icon)
         text = QVBoxLayout()
         text.setSpacing(0)
         name = QLabel("AutoBuff")
-        name.setStyleSheet("font-size:14px;font-weight:700;color:#172033;")
+        name.setStyleSheet("font-size:13px;font-weight:700;color:#172033;")
         caption = QLabel("自动辅助")
         caption.setToolTip("Power by 小新")
         caption.setStyleSheet("font-size:9px;color:#778195;")
@@ -287,7 +308,7 @@ class MainWindow(LegacyMainWindow):
         brand.addLayout(text)
         brand.addStretch(1)
         parent_layout.addLayout(brand)
-        parent_layout.addSpacing(12)
+        parent_layout.addSpacing(4)
 
     def _apply_light_theme(self):
         self.setStyleSheet(
@@ -455,16 +476,19 @@ class MainWindow(LegacyMainWindow):
         self.config_page_btn = QPushButton("配置")
         self.log_page_btn = QPushButton("日志")
         self.tools_page_btn = QPushButton("工具")
+        self.settings_page_btn = QPushButton("设置")
         for button in (
             self.config_page_btn,
             self.log_page_btn,
             self.tools_page_btn,
+            self.settings_page_btn,
         ):
             button.setObjectName("sectionTab")
             tabs_layout.addWidget(button)
         self.config_page_btn.clicked.connect(lambda: self._show_content_page(0))
         self.log_page_btn.clicked.connect(lambda: self._show_content_page(1))
         self.tools_page_btn.clicked.connect(lambda: self._show_content_page(2))
+        self.settings_page_btn.clicked.connect(lambda: self._show_content_page(4))
         header.addWidget(tabs)
         parent_layout.addWidget(header_frame)
         QTimer.singleShot(0, lambda: self._show_content_page(0))
@@ -480,6 +504,7 @@ class MainWindow(LegacyMainWindow):
             self.config_page_btn.setStyleSheet(selected if index in {0, 3} else normal)
             self.log_page_btn.setStyleSheet(selected if index == 1 else normal)
             self.tools_page_btn.setStyleSheet(selected if index == 2 else normal)
+            self.settings_page_btn.setStyleSheet(selected if index == 4 else normal)
 
     def _create_status_bar(self, parent_layout):
         divider = QFrame()
@@ -517,11 +542,6 @@ class MainWindow(LegacyMainWindow):
         self.window_status_label.setWordWrap(True)
         self.window_status_label.setMaximumHeight(34)
         parent_layout.addWidget(self.window_status_label)
-
-        self.portal_marker_btn = QPushButton("地图标注")
-        self.portal_marker_btn.setToolTip("标记传送门")
-        self.portal_marker_btn.clicked.connect(self.on_mark_portal)
-        parent_layout.addWidget(self.portal_marker_btn)
 
         library = QPushButton("地图仓库")
         library.setObjectName("linkButton")
@@ -568,6 +588,7 @@ class MainWindow(LegacyMainWindow):
         self.dead_flower_tab = QPushButton("死花模式")
         self.live_flower_tab = QPushButton("活花模式")
         self.taunt_tab = QPushButton("挑衅模式")
+        self.super_prayer_tab = QPushButton("超级祈祷模式")
         self.temple_tab = QPushButton("神殿模式")
         self.follow_heal_tab = QPushButton("跟补模式")
         self.monitor_tab = QPushButton("监控模式")
@@ -576,6 +597,7 @@ class MainWindow(LegacyMainWindow):
             (self.dead_flower_tab, QStyle.StandardPixmap.SP_ArrowBack),
             (self.live_flower_tab, QStyle.StandardPixmap.SP_BrowserReload),
             (self.taunt_tab, QStyle.StandardPixmap.SP_ArrowForward),
+            (self.super_prayer_tab, QStyle.StandardPixmap.SP_DialogApplyButton),
             (self.temple_tab, QStyle.StandardPixmap.SP_DirHomeIcon),
             (self.follow_heal_tab, QStyle.StandardPixmap.SP_DialogYesButton),
             (self.monitor_tab, QStyle.StandardPixmap.SP_ComputerIcon),
@@ -583,19 +605,70 @@ class MainWindow(LegacyMainWindow):
         )
         for button, standard_icon in self.mode_icon_specs:
             button.setIcon(self._tinted_standard_icon(standard_icon, "#748096"))
-            button.setIconSize(QSize(16, 16))
-        for button in (
-            self.dead_flower_tab,
-            self.live_flower_tab,
-            self.taunt_tab,
-            self.temple_tab,
-            self.follow_heal_tab,
-            self.monitor_tab,
-            self.emulator_tab,
-        ):
+            button.setIconSize(QSize(14, 14))
             button.setObjectName("modeCard")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            parent_layout.addWidget(button)
+
+        mode_scroll = QScrollArea()
+        mode_scroll.setWidgetResizable(True)
+        mode_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        mode_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        mode_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        mode_scroll.setStyleSheet("QScrollArea{background:transparent;border:none;}")
+
+        mode_container = QWidget()
+        mode_container.setStyleSheet("background:transparent;")
+        mode_layout = QVBoxLayout(mode_container)
+        mode_layout.setContentsMargins(0, 0, 0, 0)
+        mode_layout.setSpacing(2)
+
+        mode_groups = (
+            (
+                "辅助",
+                (
+                    ("dead", self.dead_flower_tab),
+                    ("live", self.live_flower_tab),
+                    ("temple", self.temple_tab),
+                    ("follow_heal", self.follow_heal_tab),
+                ),
+            ),
+            (
+                "打怪",
+                (
+                    ("taunt", self.taunt_tab),
+                    ("super_prayer", self.super_prayer_tab),
+                ),
+            ),
+            (
+                "工具",
+                (
+                    ("monitor", self.monitor_tab),
+                    ("emulator", self.emulator_tab),
+                ),
+            ),
+        )
+        self._mode_group_headers = []
+        for group_index, (group_title, items) in enumerate(mode_groups):
+            header = QLabel(group_title)
+            top_pad = 1 if group_index == 0 else 5
+            header.setStyleSheet(
+                f"color:#94A0B4;font-size:10px;font-weight:600;"
+                f"padding:{top_pad}px 10px 1px 10px;"
+            )
+            mode_layout.addWidget(header)
+            self._mode_group_headers.append(
+                (header, tuple(mode_key for mode_key, _ in items))
+            )
+            for _mode_key, button in items:
+                mode_layout.addWidget(button)
+        mode_layout.addStretch(1)
+        mode_scroll.setWidget(mode_container)
+        parent_layout.addWidget(mode_scroll, 1)
+
         self.dead_flower_tab.clicked.connect(
             lambda: self._switch_mode_tab("dead")
         )
@@ -603,6 +676,9 @@ class MainWindow(LegacyMainWindow):
             lambda: self._switch_mode_tab("live")
         )
         self.taunt_tab.clicked.connect(lambda: self._switch_mode_tab("taunt"))
+        self.super_prayer_tab.clicked.connect(
+            lambda: self._switch_mode_tab("super_prayer")
+        )
         self.follow_heal_tab.clicked.connect(
             lambda: self._switch_mode_tab("follow_heal")
         )
@@ -654,6 +730,7 @@ class MainWindow(LegacyMainWindow):
             "dead": self.dead_flower_tab,
             "live": self.live_flower_tab,
             "taunt": self.taunt_tab,
+            "super_prayer": self.super_prayer_tab,
             "temple": self.temple_tab,
             "follow_heal": self.follow_heal_tab,
             "monitor": self.monitor_tab,
@@ -667,6 +744,10 @@ class MainWindow(LegacyMainWindow):
             self._close_emulator_session()
         for mode, button in buttons.items():
             button.setVisible(mode in self.authorized_modes)
+        for header, group_modes in getattr(self, "_mode_group_headers", ()):
+            header.setVisible(
+                any(mode in self.authorized_modes for mode in group_modes)
+            )
         if self.mode not in self.authorized_modes:
             if self.is_worker_running:
                 self.logger.log("当前模式授权已被收回，本机已自动停止")
@@ -696,6 +777,7 @@ class MainWindow(LegacyMainWindow):
             "dead": "死花模式",
             "live": "活花模式",
             "taunt": "挑衅模式",
+            "super_prayer": "超级祈祷模式",
             "follow_heal": "跟补模式",
             "monitor": "监控模式",
             "temple": "神殿模式",
@@ -707,6 +789,7 @@ class MainWindow(LegacyMainWindow):
             "dead": "释放 BUFF 后自动进入自由市场",
             "live": "在当前地图循环释放 BUFF",
             "taunt": "刀飞专用 · 按平台左右边界持续跳走",
+            "super_prayer": "原地拟人天怒叠满 300 层，每 280 秒释放超级祈祷",
             "follow_heal": "自动补血、位置修正并回到基准点",
             "monitor": "只读取游戏画面并显示实时地图",
             "temple": "为时间神殿地图配置专用 BUFF 行为",
@@ -717,20 +800,23 @@ class MainWindow(LegacyMainWindow):
         view_mode = "emulator" if self._emulator_page_selected else self.mode
         selected = (
             "QPushButton{background:#EAF3FF;color:#1675F8;"
-            "border:1px solid #78AEF8;border-radius:11px;"
-            "padding:8px 12px;text-align:left;min-height:34px;"
+            "border:none;border-radius:8px;"
+            "padding:4px 10px;text-align:left;min-height:18px;"
             "font-size:12px;font-weight:600;}"
         )
         normal = (
-            "QPushButton{background:white;color:#5F6878;"
-            "border:1px solid #DDE5F0;border-radius:11px;"
-            "padding:8px 12px;text-align:left;min-height:34px;"
-            "font-size:12px;font-weight:600;}"
-            "QPushButton:hover{background:#F8FAFD;border-color:#AFCFFF;}"
+            "QPushButton{background:transparent;color:#4F596B;"
+            "border:none;border-radius:8px;"
+            "padding:4px 10px;text-align:left;min-height:18px;"
+            "font-size:12px;font-weight:500;}"
+            "QPushButton:hover{background:#F2F6FC;color:#172033;}"
         )
         self.dead_flower_tab.setStyleSheet(selected if view_mode == "dead" else normal)
         self.live_flower_tab.setStyleSheet(selected if view_mode == "live" else normal)
         self.taunt_tab.setStyleSheet(selected if view_mode == "taunt" else normal)
+        self.super_prayer_tab.setStyleSheet(
+            selected if view_mode == "super_prayer" else normal
+        )
         self.follow_heal_tab.setStyleSheet(
             selected if view_mode == "follow_heal" else normal
         )
@@ -742,6 +828,7 @@ class MainWindow(LegacyMainWindow):
                 "dead": self.dead_flower_tab,
                 "live": self.live_flower_tab,
                 "taunt": self.taunt_tab,
+                "super_prayer": self.super_prayer_tab,
                 "temple": self.temple_tab,
                 "follow_heal": self.follow_heal_tab,
                 "monitor": self.monitor_tab,
@@ -906,6 +993,19 @@ class MainWindow(LegacyMainWindow):
         self.taunt_panel.manage_maps_requested.connect(self.on_manage_maps)
         self.taunt_panel.setVisible(False)
         parent_layout.addWidget(self.taunt_panel)
+        self.super_prayer_panel = SuperPrayerPanel()
+        self.super_prayer_panel.changed.connect(self._schedule_save)
+        self.super_prayer_panel.verification_checkbox.toggled.connect(
+            self._on_taunt_verification_toggled
+        )
+        self.super_prayer_panel.test_recognition_requested.connect(
+            self._test_super_prayer_recognition
+        )
+        self.super_prayer_panel.mark_smart_walk_requested.connect(
+            self._on_mark_super_prayer_smart_walk
+        )
+        self.super_prayer_panel.setVisible(False)
+        parent_layout.addWidget(self.super_prayer_panel)
 
     def _create_temple_function_selector(self):
         panel = QWidget()
@@ -1138,9 +1238,10 @@ class MainWindow(LegacyMainWindow):
         chair_row = self._create_chair_controls()
         row.addWidget(self._option_column("空闲时坐椅子", chair_row), 1)
 
-        portal = QPushButton("标记传送门")
-        portal.clicked.connect(self.on_mark_portal)
-        row.addWidget(self._option_column("自由市场传送门", portal), 1)
+        self.portal_marker_btn = QPushButton("市场传送门标注")
+        self.portal_marker_btn.setToolTip("标记自由市场传送门位置")
+        self.portal_marker_btn.clicked.connect(self.on_mark_portal)
+        row.addWidget(self._option_column("自由市场传送门", self.portal_marker_btn), 1)
         return panel
 
     def _create_follow_heal_options(self):
@@ -1184,9 +1285,13 @@ class MainWindow(LegacyMainWindow):
 
     def _option_column(self, title: str, control: QWidget):
         column = QFrame()
+        column.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
         layout = QVBoxLayout(column)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         label = QLabel(title)
         label.setStyleSheet("color:#747D8D;font-size:9px;")
         label.setWordWrap(False)
@@ -1408,6 +1513,42 @@ class MainWindow(LegacyMainWindow):
         row.addWidget(self.test_dialog_btn)
         parent_layout.addWidget(self.debug_widget)
 
+    def _dispatch_direct_bark(self, kind: str, *, simulated: bool = False):
+        if not hasattr(self, "app_settings_panel"):
+            return
+        device_key = self.app_settings_panel.bark_device_key()
+        server_url = self.app_settings_panel.bark_server_url()
+        if not device_key:
+            if simulated:
+                msg = "尚未配置 Bark Key，请先在设置页填写"
+                self.app_settings_panel.set_bark_status(msg)
+                self.on_status_update(msg)
+            return
+        body = build_verification_bark_body(kind)
+        if simulated:
+            body = f"[模拟测试] {body}"
+            self.app_settings_panel.set_bark_status(f"正在发送模拟推送（{kind}）…")
+        send_bark_push_async(
+            device_key,
+            body,
+            server_url=server_url,
+            level="critical",
+            volume=10,
+            on_done=lambda ok, message: self._bark_push_result.emit(
+                ok, f"{kind}：{message}"
+            ),
+        )
+
+    def _simulate_bark_alert(self, kind: str):
+        self._dispatch_direct_bark(kind, simulated=True)
+
+    def _on_bark_push_result(self, ok: bool, message: str):
+        prefix = "推送成功 · " if ok else "推送失败 · "
+        text = f"{prefix}{message}"
+        if hasattr(self, "app_settings_panel"):
+            self.app_settings_panel.set_bark_status(text)
+        self.on_status_update(f"Bark {text}")
+
     def _toggle_debug_section(self):
         visible = not self.debug_widget.isVisible()
         self.debug_widget.setVisible(visible)
@@ -1466,6 +1607,9 @@ class MainWindow(LegacyMainWindow):
 
     def _apply_saved_settings(self, settings: dict):
         self.taunt_panel.restore_settings(settings)
+        self.super_prayer_panel.restore_settings(settings)
+        if hasattr(self, "app_settings_panel"):
+            self.app_settings_panel.restore_settings(settings)
         self.mode = settings.get(
             "mode",
             "dead" if settings.get("return_to_market", True) else "live",
@@ -1712,6 +1856,12 @@ class MainWindow(LegacyMainWindow):
                 else None
             ),
             **self.taunt_panel.settings(),
+            **self.super_prayer_panel.settings(),
+            **(
+                self.app_settings_panel.settings()
+                if hasattr(self, "app_settings_panel")
+                else {}
+            ),
         )
 
     def save_settings(self):
@@ -1929,46 +2079,65 @@ class MainWindow(LegacyMainWindow):
         else:
             self.follow_anchor_label.setText("未标记")
 
+    def _set_movement_stack_index(self, index: int):
+        self.movement_stack.setCurrentIndex(index)
+        for i in range(self.movement_stack.count()):
+            page = self.movement_stack.widget(i)
+            if page is None:
+                continue
+            if i == index:
+                page.setSizePolicy(
+                    QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
+                )
+            else:
+                page.setSizePolicy(
+                    QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored
+                )
+            page.adjustSize()
+        self.movement_stack.adjustSize()
+        self.movement_stack.updateGeometry()
+
     def _update_movement_mode_visibility(self):
         is_temple = self.mode == "temple"
         self.temple_function_widget.setVisible(is_temple)
         self.role_widget.setVisible(is_temple)
         self.role_actions_widget.setVisible(is_temple)
         if self.mode == "dead":
-            self.movement_stack.setCurrentIndex(1)
+            self._set_movement_stack_index(1)
         elif self.mode == "follow_heal":
-            self.movement_stack.setCurrentIndex(2)
+            self._set_movement_stack_index(2)
         elif self.mode == "temple":
-            self.movement_stack.setCurrentIndex({
+            self._set_movement_stack_index({
                 "free_entry": 1,
                 "lounge": 3,
                 "rope_party": 4,
             }.get(self.temple_function, 4))
         else:
-            self.movement_stack.setCurrentIndex(0)
+            self._set_movement_stack_index(0)
         is_emulator = self._emulator_page_selected
         is_monitor = self.mode == "monitor" and not is_emulator
         is_taunt = (
             self.mode == "taunt" and not is_emulator
             and "taunt" in getattr(self, "authorized_modes", ())
         )
-        self.settings_card.setVisible(not is_monitor and not is_emulator)
-        self.flower_options_widget.setVisible(not is_taunt)
-        self.buff_settings_subtitle.setText(
-            "可选，与活花模式一样原地释放 BUFF；到期时暂停跳走和挑衅，放完后继续。全部取消勾选则不放 BUFF。"
-            if is_taunt else "按键完成后立即开始独立倒计时"
+        is_super_prayer = (
+            self.mode == "super_prayer" and not is_emulator
+            and "super_prayer" in getattr(self, "authorized_modes", ())
         )
+        self.settings_card.setVisible(not is_monitor and not is_emulator)
+        self.flower_options_widget.setVisible(not is_taunt and not is_super_prayer)
+        if is_taunt:
+            subtitle = "可选，与活花模式一样原地释放 BUFF；到期时暂停跳走和挑衅，放完后继续。全部取消勾选则不放 BUFF。"
+        else:
+            subtitle = "按键完成后立即开始独立倒计时"
+        self.buff_settings_subtitle.setText(subtitle)
         self.buff_settings_subtitle.setWordWrap(is_taunt)
+        self.buff_settings_subtitle.setVisible(not is_super_prayer)
         self.monitor_panel.setVisible(is_monitor)
         self.taunt_panel.setVisible(is_taunt)
+        self.super_prayer_panel.setVisible(is_super_prayer)
         self.smart_walk_options_widget.setVisible(
             self.mode == "live" and self.movement_mode == "smart"
-        )
-        self.portal_marker_btn.setVisible(
-            not is_emulator and (
-                self.mode == "dead"
-                or (self.mode == "temple" and self.temple_function == "free_entry")
-            )
         )
 
     def update_window_status_display(
@@ -2021,6 +2190,9 @@ class MainWindow(LegacyMainWindow):
             return
         if self.mode == "taunt":
             self._start_taunt_worker()
+            return
+        if self.mode == "super_prayer":
+            self._start_super_prayer_worker()
             return
         self._sync_buff_values_from_inputs()
         errors = []
@@ -2078,15 +2250,40 @@ class MainWindow(LegacyMainWindow):
         self._sync_taunt_verification()
         self._sync_party_invite_worker()
 
+    def _verification_panel_states(self):
+        authorized_modes = getattr(self, "authorized_modes", set())
+        taunt_checked = hasattr(self, "taunt_panel") and self.taunt_panel.verification_checkbox.isChecked()
+        taunt_authorized = "taunt" in authorized_modes
+        sp_checked = hasattr(self, "super_prayer_panel") and self.super_prayer_panel.verification_checkbox.isChecked()
+        sp_authorized = "super_prayer" in authorized_modes
+        return (taunt_checked, taunt_authorized), (sp_checked, sp_authorized)
+
+    def _set_verification_status_texts(self, text, *, only_active=False):
+        (taunt_checked, taunt_auth), (sp_checked, sp_auth) = self._verification_panel_states()
+        if hasattr(self, "taunt_panel"):
+            if not only_active or (taunt_checked and taunt_auth):
+                self.taunt_panel.verification_status.setText(text)
+        if hasattr(self, "super_prayer_panel"):
+            if not only_active or (sp_checked and sp_auth):
+                sp_text = str(text).replace("停止挑衅", "停止脚本").replace("挑衅", "超级祈祷")
+                self.super_prayer_panel.verification_status.setText(sp_text)
+
     def _sync_taunt_verification(self):
         if not hasattr(self, "taunt_panel") or self._loading_settings:
             return
-        checked = self.taunt_panel.verification_checkbox.isChecked()
-        authorized = "taunt" in getattr(self, "authorized_modes", set())
-        if self._closing or not checked or not authorized:
-            self._stop_taunt_verification()
+        (taunt_checked, taunt_auth), (sp_checked, sp_auth) = self._verification_panel_states()
+        taunt_active = taunt_checked and taunt_auth
+        sp_active = sp_checked and sp_auth
+        if hasattr(self, "taunt_panel") and not taunt_active:
             self.taunt_panel.verification_status.setText(
-                "测谎检测：未开启" if not checked else "测谎检测：当前账号未授权")
+                "测谎检测：未开启" if not taunt_checked else "测谎检测：当前账号未授权"
+            )
+        if hasattr(self, "super_prayer_panel") and not sp_active:
+            self.super_prayer_panel.verification_status.setText(
+                "测谎检测：未开启" if not sp_checked else "测谎检测：当前账号未授权"
+            )
+        if self._closing or (not taunt_active and not sp_active):
+            self._stop_taunt_verification()
             return
         hwnd = self.game_window_hwnd
         if not self.window_selector or not hwnd or not self.window_selector.is_window_valid(hwnd):
@@ -2101,10 +2298,14 @@ class MainWindow(LegacyMainWindow):
                         self.game_config.set_resolution(*window["size"])
                         self.update_window_status_display()
                 except Exception as error:
-                    self.taunt_panel.verification_status.setText(f"测谎检测：等待游戏窗口（{error}）")
+                    self._set_verification_status_texts(
+                        f"测谎检测：等待游戏窗口（{error}）", only_active=True
+                    )
                     return
             if not self.window_selector or not hwnd or not self.window_selector.is_window_valid(hwnd):
-                self.taunt_panel.verification_status.setText("测谎检测：已勾选，等待游戏窗口")
+                self._set_verification_status_texts(
+                    "测谎检测：已勾选，等待游戏窗口", only_active=True
+                )
                 return
         current = self._taunt_verification_worker
         if current is not None and current.hwnd == hwnd and current.isRunning():
@@ -2117,18 +2318,19 @@ class MainWindow(LegacyMainWindow):
         except Exception as error:
             message = f"测谎检测：初始化失败（{error}），可取消勾选后继续使用其他功能"
             if self.taunt_panel.verification_status.text() != message:
-                self.taunt_panel.verification_status.setText(message)
+                self._set_verification_status_texts(message, only_active=True)
                 self.on_status_update(message)
             return
         service.log_update.connect(self._on_taunt_verification_log)
         service.suspected.connect(self._on_taunt_verification_suspected)
-        service.cleared.connect(self._sync_party_invite_worker)
+        service.confirmed.connect(self._on_taunt_verification_confirmed)
+        service.cleared.connect(self._on_taunt_verification_cleared)
         service.finished.connect(lambda current=service: self._on_taunt_verification_finished(current))
         self._taunt_verification_worker = service
-        if isinstance(self.worker, TauntWorker):
+        if isinstance(self.worker, (TauntWorker, SuperPrayerWorker)):
             self.worker.set_verification_watch(service)
             service.set_taunt_worker(self.worker)
-        self.taunt_panel.verification_status.setText("测谎检测：正在启动独立后台识别")
+        self._set_verification_status_texts("测谎检测：正在启动独立后台识别", only_active=True)
         service.start()
 
     def _stop_taunt_verification(self):
@@ -2136,31 +2338,62 @@ class MainWindow(LegacyMainWindow):
         if service is None:
             return
         self._taunt_verification_worker = None
-        if isinstance(self.worker, TauntWorker):
+        if isinstance(self.worker, (TauntWorker, SuperPrayerWorker)):
             self.worker.set_verification_watch(None)
+        self._clear_taunt_remote_alerts()
         service.stop()
         service.wait(2000)
 
     def _on_taunt_verification_finished(self, service):
         if self._taunt_verification_worker is service:
             self._taunt_verification_worker = None
-            if isinstance(self.worker, TauntWorker):
+            if isinstance(self.worker, (TauntWorker, SuperPrayerWorker)):
                 self.worker.set_verification_watch(None)
+            self._clear_taunt_remote_alerts()
         service.deleteLater()
 
     def _on_taunt_verification_log(self, message):
         if self.sender() is not self._taunt_verification_worker:
             return
-        self.taunt_panel.verification_status.setText(message)
+        self._set_verification_status_texts(message, only_active=True)
         self.on_status_update(message)
+
+    def _on_taunt_verification_confirmed(self, kind):
+        if self.sender() is not self._taunt_verification_worker:
+            return
+        self._dispatch_direct_bark(str(kind or "验证提示"), simulated=False)
+
+    def _on_taunt_verification_cleared(self):
+        if self.sender() is not self._taunt_verification_worker:
+            return
+        self._clear_taunt_remote_alerts()
+        self._sync_party_invite_worker()
+
+    def _clear_taunt_remote_alerts(self):
+        if not self.remote_monitor_client:
+            self._taunt_remote_verification_sent = False
+            self._taunt_remote_rune_sent = False
+            return
+        if self._taunt_remote_verification_sent and not self._monitor_verification_present:
+            self.remote_monitor_client.publish_verification(False)
+        if self._taunt_remote_rune_sent:
+            self.remote_monitor_client.publish_rune(False)
+        self._taunt_remote_verification_sent = False
+        self._taunt_remote_rune_sent = False
 
     def _on_taunt_verification_suspected(self, kind):
         if self.sender() is not self._taunt_verification_worker:
             return
         self._stop_party_invite_worker()
-        if isinstance(self.worker, TauntWorker):
+        if isinstance(self.worker, (TauntWorker, SuperPrayerWorker)):
             self.stop_worker()
-        self.taunt_panel.status.setText(f"疑似测谎（{kind}），挑衅已停止，需手动重新启动")
+        (taunt_checked, taunt_auth), (sp_checked, sp_auth) = self._verification_panel_states()
+        if taunt_checked and taunt_auth:
+            self.taunt_panel.status.setText(f"疑似测谎（{kind}），挑衅已停止，需手动重新启动")
+        if sp_checked and sp_auth:
+            self.super_prayer_panel.status_label.setText(
+                f"状态：疑似测谎（{kind}），超级祈祷模式已停止，需手动重新启动"
+            )
 
     def _sync_party_invite_worker(self, log_missing_requirements=False):
         service = self._taunt_verification_worker
@@ -2218,13 +2451,204 @@ class MainWindow(LegacyMainWindow):
         self.taunt_panel.set_running(True)
         self._show_buff_countdown(True)
         self._set_buff_settings_enabled(False)
-        for tab in (self.dead_flower_tab, self.live_flower_tab, self.temple_tab,
-                    self.follow_heal_tab, self.monitor_tab):
+        for tab in (self.dead_flower_tab, self.live_flower_tab, self.super_prayer_tab,
+                    self.temple_tab, self.follow_heal_tab, self.monitor_tab):
             tab.setEnabled(False)
         worker.start()
         if self.remote_monitor_client:
             self.remote_monitor_client.publish_client_state(self.mode, True)
         self._refresh_primary_action()
+
+    def _start_super_prayer_worker(self):
+        if self.is_worker_running or self.worker is not None:
+            return
+        self._sync_buff_values_from_inputs()
+        if not self._ensure_game_window_available("启动超级祈祷模式"):
+            QMessageBox.warning(self, "提示", "未找到游戏窗口，请确保游戏已启动")
+            return
+        self._sync_taunt_verification()
+        service = self._taunt_verification_worker
+        if self.super_prayer_panel.verification_checkbox.isChecked() and service is None:
+            self.on_status_update("独立测谎检测尚未就绪，请等待游戏窗口识别完成")
+            return
+        if service is not None:
+            state = service.snapshot()
+            if state.candidate or state.present or service.is_notifying():
+                self.on_status_update("当前存在疑似验证或待发送通知，暂不能启动超级祈祷模式")
+                return
+        try:
+            worker = SuperPrayerWorker(
+                self.game_window_hwnd,
+                genesis_key=self.super_prayer_panel.genesis_key,
+                super_prayer_key=self.super_prayer_panel.super_prayer_key,
+                window_selector=self.window_selector,
+                parent=self,
+                buffs=self.buffs,
+                verification_watch=service,
+                **self.super_prayer_panel.worker_options(),
+            )
+        except ValueError as error:
+            QMessageBox.warning(self, "配置有误", str(error))
+            return
+        self._persist_settings()
+        self._stop_party_invite_worker()
+        worker.log_update.connect(self.on_status_update)
+        worker.error_signal.connect(self.on_error)
+        worker.state_update.connect(self._on_super_prayer_state_update)
+        worker.vitals_update.connect(self.super_prayer_panel.update_vitals)
+        worker.cherry_pie_stats_update.connect(
+            self.super_prayer_panel.update_cherry_pie_stats
+        )
+        worker.countdown_update.connect(self.on_countdown_update)
+        worker.finished.connect(
+            lambda current=worker: self.on_worker_finished(current)
+        )
+        self.worker = worker
+        if service is not None:
+            service.set_taunt_worker(worker)
+        self.is_worker_running = True
+        self.super_prayer_panel.set_running(True)
+        self._show_buff_countdown(True)
+        self._set_buff_settings_enabled(False)
+        for tab in (
+            self.dead_flower_tab,
+            self.live_flower_tab,
+            self.taunt_tab,
+            self.temple_tab,
+            self.follow_heal_tab,
+            self.monitor_tab,
+        ):
+            tab.setEnabled(False)
+        worker.start()
+        if self.remote_monitor_client:
+            self.remote_monitor_client.publish_client_state(self.mode, True)
+        self._refresh_primary_action()
+
+    def _on_super_prayer_state_update(self, stacks, phase_text, remaining_seconds):
+        self.super_prayer_panel.update_runtime_state(
+            stacks, phase_text, remaining_seconds
+        )
+        if (
+            self.is_worker_running
+            and self.mode == "super_prayer"
+            and hasattr(self, "footer_status_mode")
+        ):
+            if remaining_seconds is not None:
+                self.footer_status_mode.setText(f"下次祈祷 {int(remaining_seconds)}s")
+            else:
+                stack_text = "--" if stacks is None else f"{stacks}/300"
+                self.footer_status_mode.setText(f"超级祈祷 · {stack_text}")
+
+    def _on_mark_super_prayer_smart_walk(self):
+        """超级祈祷模式专用智能走区域标记（与活花模式完全独立）。"""
+        if not self._ensure_game_window_available("设置超级祈祷智能走区域"):
+            QMessageBox.warning(self, "提示", "未找到游戏窗口，请确保游戏已启动")
+            return
+        try:
+            from detection.minimap_monitor import MinimapMonitor
+            from ui.portal_marker_dialog import PortalMarkerDialog
+
+            monitor = MinimapMonitor()
+            monitor.set_window_handle(self.game_window_hwnd)
+            region = monitor.auto_detect_dark_region()
+            if region is None:
+                QMessageBox.warning(
+                    self, "错误", "无法检测到小地图区域，请确保游戏窗口可见"
+                )
+                return
+            minimap = monitor.capture_minimap()
+            if minimap is None:
+                QMessageBox.warning(self, "错误", "截取小地图失败")
+                return
+            dialog = PortalMarkerDialog(
+                self,
+                minimap,
+                auto_portal_pos=None,
+                current_manual_pos=self.super_prayer_panel.smart_walk_anchor_pos,
+                title="设置超级祈祷智能走区域",
+                hint_text=(
+                    "点击小地图选择中心点，并设置左右允许宽度。"
+                    "每次按起始位置朝中心方向短走，经过中心不会提前停止，"
+                    "但不会越过区域边界。"
+                ),
+                show_auto_portal=False,
+                confirm_button_text="使用此区域",
+                clear_button_text="清除区域",
+                boundary_tolerance=self.super_prayer_panel.smart_walk_boundary_tolerance,
+                boundary_title="左右允许宽度（中心点 ±）",
+                boundary_object_name="superPrayerSmartWalkBoundaryTolerance",
+            )
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            anchor_pos = dialog.get_marked_position()
+            tolerance = dialog.get_boundary_tolerance()
+            self.super_prayer_panel.set_smart_walk_area(anchor_pos, region, tolerance)
+            if anchor_pos:
+                self.logger.log(
+                    f"超级祈祷智能走区域已设置: 中心 {anchor_pos}，左右宽度 ±{tolerance:.1f}"
+                )
+            else:
+                self.logger.log("已清除超级祈祷智能走区域")
+            self.update_log_display()
+        except Exception as error:
+            self.logger.log(f"设置超级祈祷智能走区域失败: {error}")
+            self.update_log_display()
+
+    def _test_super_prayer_recognition(self):
+        if not self._ensure_game_window_available("测试超级祈祷层数识别"):
+            QMessageBox.warning(self, "提示", "未找到游戏窗口，请确保游戏已启动")
+            return
+        from detection.super_prayer_stack_recognizer import SuperPrayerStackRecognizer
+        from utils.background_window_capture import BackgroundWindowCapture
+        import cv2
+
+        recognizer = SuperPrayerStackRecognizer()
+        try:
+            frame = BackgroundWindowCapture(self.game_window_hwnd).capture()
+            roi, rect = recognizer.crop_roi(frame)
+            result = recognizer.recognize(frame)
+            vitals = recognizer.recognize_hp_mp(frame)
+            if roi is not None and roi.size > 0:
+                os.makedirs("screenshots", exist_ok=True)
+                cv2.imwrite(
+                    os.path.join("screenshots", "super_prayer_roi_debug.png"),
+                    roi,
+                )
+            hp_mp_roi, _ = recognizer.crop_hp_mp_roi(frame)
+            if hp_mp_roi is not None and hp_mp_roi.size > 0:
+                os.makedirs("screenshots", exist_ok=True)
+                cv2.imwrite(
+                    os.path.join("screenshots", "super_prayer_hpmp_debug.png"),
+                    hp_mp_roi,
+                )
+            hp_str = (
+                f"{vitals.hp_current}/{vitals.hp_max}"
+                if vitals.hp_current is not None and vitals.hp_max
+                else "--"
+            )
+            mp_str = (
+                f"{vitals.mp_current}/{vitals.mp_max}"
+                if vitals.mp_current is not None and vitals.mp_max
+                else "--"
+            )
+            if result.stacks is None:
+                text = f"识别完成：层数无显示，HP={hp_str}，MP={mp_str}（ROI={rect}）"
+            else:
+                text = (
+                    f"识别完成：层数 {result.stacks}/300（{result.confidence:.2f}），"
+                    f"HP={hp_str}，MP={mp_str}（ROI={rect}）"
+                )
+            self.super_prayer_panel.update_vitals(vitals)
+            self.super_prayer_panel.update_runtime_state(result.stacks, text, None)
+            self.logger.log(text)
+            self.update_log_display()
+        except Exception as error:
+            message = f"层数识别测试失败：{error}"
+            self.super_prayer_panel.status_label.setText(f"状态：{message}")
+            self.logger.log(message)
+            self.update_log_display()
+        finally:
+            recognizer.close()
 
     def _start_emulator_worker(self):
         if "emulator" not in self.authorized_modes or self.emulator_worker is not None:
@@ -2839,6 +3263,9 @@ class MainWindow(LegacyMainWindow):
         if hasattr(self, "taunt_panel"):
             self.taunt_panel.set_running(False)
             self.taunt_tab.setEnabled(True)
+        if hasattr(self, "super_prayer_panel"):
+            self.super_prayer_panel.set_running(False)
+            self.super_prayer_tab.setEnabled(True)
         if hasattr(self, "temple_function_combo"):
             self.temple_function_combo.setEnabled(True)
             for button in self.temple_function_buttons:
@@ -2859,6 +3286,7 @@ class MainWindow(LegacyMainWindow):
             ("dead", self.dead_flower_tab),
             ("live", self.live_flower_tab),
             ("taunt", self.taunt_tab),
+            ("super_prayer", self.super_prayer_tab),
             ("temple", self.temple_tab),
             ("follow_heal", self.follow_heal_tab),
             ("monitor", self.monitor_tab),

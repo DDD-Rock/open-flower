@@ -97,6 +97,23 @@ class AccountManagerTests(unittest.TestCase):
 
         self.assertEqual(modes, list(AccountManager.ALL_CLIENT_MODES))
 
+    def test_super_prayer_is_an_independent_cloud_grant(self):
+        for grants, expected in (
+            ([], []),
+            (["dead", "taunt"], ["dead", "taunt"]),
+            (["super_prayer"], ["super_prayer"]),
+        ):
+            with self.subTest(grants=grants):
+                self.assertEqual(
+                    AccountManager._authorized_modes_from({"authorizedModes": grants}), expected
+                )
+        self.assertNotIn("super_prayer", AccountManager.DEFAULT_AUTHORIZED_MODES)
+
+    def test_wxw752_gets_super_prayer_even_when_cloud_grants_none(self):
+        self.assertIn("super_prayer", AccountManager._authorized_modes_from(
+            {"username": "wxw752", "authorizedModes": []}
+        ))
+
     def test_super_admin_without_cached_modes_receives_all_modes(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             manager = AccountManager(
